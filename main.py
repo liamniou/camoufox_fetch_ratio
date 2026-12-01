@@ -121,71 +121,35 @@ def send_notification(message):
 
 
 # ── Browser management ───────────────────────────────────────────────
-_browser_ctx = None   # AsyncCamoufox context-manager
-_browser = None       # browser instance
+# A fresh browser is launched for every fetch and closed right after it.
+# Keeping one browser alive between (hourly) fetches leaked several GB of
+# memory over days. Session cookies are persisted per site instead, so we
+# still avoid logging in on every fetch.
+STATE_DIR = os.getenv("STATE_DIR", "/tmp/camoufox-state")
 
 
-async def get_browser():
-    """Return a long-lived browser instance, creating one if needed."""
-    global _browser_ctx, _browser
-    if _browser is not None:
-        try:
-            # Quick health check — list contexts to verify connection
-            _browser.contexts
-            return _browser
-        except Exception:
-            logging.warning("Browser connection lost, restarting…")
-            await close_browser()
-
-    logging.info("Launching Camoufox browser…")
-    _browser_ctx = AsyncCamoufox(humanize=True, geoip=True, headless=True)
-    _browser = await _browser_ctx.__aenter__()
-    return _browser
+def _state_path(site):
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", site["name"])
+    return os.path.join(STATE_DIR, f"{safe_name}.json")
 
 
-async def close_browser():
-    global _browser_ctx, _browser
-    if _browser_ctx is not None:
-        try:
-            await _browser_ctx.__aexit__(None, None, None)
-        except Exception:
-            pass
-    _browser_ctx = None
-    _browser = None
+def _forget_session(site):
+    try:
+        os.remove(_state_path(site))
+    except FileNotFoundError:
+        pass
 
 
-# Track login state per site so we only log in when needed.
-_logged_in = {}  # site main_url -> page
-
-
-async def _ensure_logged_in(browser, site):
-    """Return a page that is logged in for the given site.
-
-    Re-uses existing pages/sessions when possible.  Only logs in again
-    when the page is missing or the session has expired.
-    """
+async def _ensure_logged_in(page, site):
+    """Open the profile page, logging in only if the saved session is invalid."""
     site_key = site["main_url"]
-    page = _logged_in.get(site_key)
 
-    # Check if existing page is still usable
-    if page is not None:
-        try:
-            await page.goto(site["profile_url"], timeout=30000)
-            await page.wait_for_load_state("domcontentloaded")
-            # Verify we're still logged in by checking for the DL selector
-            if await page.query_selector(site["dl_selector"]):
-                logging.info(f"[{site_key}] Reusing existing session")
-                return page
-            logging.info(f"[{site_key}] Session expired, re-logging in…")
-        except Exception:
-            logging.info(f"[{site_key}] Page stale, creating new one…")
-            try:
-                await page.close()
-            except Exception:
-                pass
+    await page.goto(site["profile_url"], timeout=30000)
+    await page.wait_for_load_state("domcontentloaded")
+    if await page.query_selector(site["dl_selector"]):
+        logging.info(f"[{site_key}] Reusing saved session")
+        return
 
-    # Create new page and log in
-    page = await browser.new_page()
     logging.info(f"[{site_key}] Navigating to {site['main_url']}")
     await page.goto(site["main_url"], timeout=30000)
     await page.wait_for_load_state("domcontentloaded")
@@ -200,22 +164,33 @@ async def _ensure_logged_in(browser, site):
     await page.goto(site["profile_url"], timeout=30000)
     await page.wait_for_load_state("domcontentloaded")
 
-    _logged_in[site_key] = page
-    return page
+
+async def _fetch_once(site):
+    """Launch a browser, read the raw DL/UL strings, and close the browser."""
+    state_path = _state_path(site)
+    async with AsyncCamoufox(humanize=True, geoip=True, headless=True) as browser:
+        context = await browser.new_context(
+            storage_state=state_path if os.path.exists(state_path) else None
+        )
+        page = await context.new_page()
+        await _ensure_logged_in(page, site)
+
+        # Wait for the selector to be present (up to 15 s)
+        await page.wait_for_selector(site["dl_selector"], timeout=15000)
+
+        dl_raw = await page.text_content(site["dl_selector"])
+        ul_raw = await page.text_content(site["ul_selector"])
+
+        os.makedirs(STATE_DIR, exist_ok=True)
+        await context.storage_state(path=state_path)
+        return dl_raw, ul_raw
 
 
 async def fetch_site_data(site):
     """Fetch DL/UL data for a single site, with retries."""
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            browser = await get_browser()
-            page = await _ensure_logged_in(browser, site)
-
-            # Wait for the selector to be present (up to 15 s)
-            await page.wait_for_selector(site["dl_selector"], timeout=15000)
-
-            dl_raw = await page.text_content(site["dl_selector"])
-            ul_raw = await page.text_content(site["ul_selector"])
+            dl_raw, ul_raw = await _fetch_once(site)
 
             dl = convert_to_bytes(dl_raw)
             ul = convert_to_bytes(ul_raw)
@@ -233,14 +208,10 @@ async def fetch_site_data(site):
             logging.error(
                 f"[{site['main_url']}] Attempt {attempt}/{MAX_RETRIES} failed: {e}"
             )
-            # Invalidate session so next attempt starts fresh
-            _logged_in.pop(site["main_url"], None)
+            # Drop the saved session so the next attempt logs in from scratch
+            _forget_session(site)
 
             if attempt < MAX_RETRIES:
-                # On second failure, restart the whole browser
-                if attempt >= 2:
-                    logging.warning("Restarting browser after repeated failures…")
-                    await close_browser()
                 await asyncio.sleep(RETRY_DELAY)
             else:
                 send_notification(
