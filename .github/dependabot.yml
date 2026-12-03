@@ -1,6 +1,8 @@
 version: 2
 updates:
   - package-ecosystem: "docker"
+    assignees:
+      - "liamniou"
     directory: "/"
     schedule:
       interval: "weekly"
@@ -9,6 +11,8 @@ updates:
       - "dependencies"
       - "docker"
   - package-ecosystem: "pip"
+    assignees:
+      - "liamniou"
     directory: "/"
     schedule:
       interval: "weekly"
@@ -16,6 +20,8 @@ updates:
     labels:
       - "dependencies"
   - package-ecosystem: "github-actions"
+    assignees:
+      - "liamniou"
     directory: "/"
     schedule:
       interval: "monthly"
