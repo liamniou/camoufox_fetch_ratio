@@ -13,7 +13,9 @@ RUN apt-get update && \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && python -m camoufox fetch
+RUN pip install --no-cache-dir -r requirements.txt
+# The token only lifts GitHub's anonymous API rate limit; builds work without it.
+RUN --mount=type=secret,id=github_token,env=GITHUB_TOKEN python -m camoufox fetch
 
 COPY main.py .
 

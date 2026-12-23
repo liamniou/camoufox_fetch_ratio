@@ -18,6 +18,8 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           load: true
           tags: camoufox_fetch_ratio:test
           cache-from: type=gha
