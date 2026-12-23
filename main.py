@@ -193,7 +193,8 @@ async def _ensure_logged_in(browser, site):
     logging.info(f"[{site_key}] Logging in as {site['username']}")
     await page.fill("input[name=uid]", site["username"])
     await page.fill("input[name=pwd]", site["password"])
-    await page.click("input[type=submit]")
+    async with page.expect_navigation(wait_until="domcontentloaded"):
+        await page.click("input[type=submit]")
     await page.wait_for_load_state("domcontentloaded")
 
     logging.info(f"[{site_key}] Navigating to profile {site['profile_url']}")
