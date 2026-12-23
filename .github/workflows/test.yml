@@ -1,0 +1,26 @@
+name: Test
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: camoufox_fetch_ratio:test
+          cache-from: type=gha
+
+      - name: Log in to a fake tracker with the image's browser
+        run: docker run --rm --shm-size 1g -v "$PWD/tests:/app/tests:ro" camoufox_fetch_ratio:test python -m unittest tests/test_main.py -v
