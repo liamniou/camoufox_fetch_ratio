@@ -5,6 +5,7 @@ import os
 import re
 import requests
 
+from camoufox import DefaultAddons
 from camoufox.async_api import AsyncCamoufox
 from prometheus_client import start_http_server, Gauge
 
@@ -138,7 +139,13 @@ async def get_browser():
             await close_browser()
 
     logging.info("Launching Camoufox browser…")
-    _browser_ctx = AsyncCamoufox(humanize=True, geoip=True, headless=True)
+    # The bundled uBlock Origin alone grows past 900 MB and gets OOM-killed.
+    _browser_ctx = AsyncCamoufox(
+        humanize=True,
+        geoip=True,
+        headless=True,
+        exclude_addons=[DefaultAddons.UBO],
+    )
     _browser = await _browser_ctx.__aenter__()
     return _browser
 
